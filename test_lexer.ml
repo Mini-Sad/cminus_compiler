@@ -1,6 +1,6 @@
 (* test_lexer.ml - Test our lexer *)
 
-open Tokens
+open Parser
 
 let print_token = function
   | INT -> print_endline "INT"

@@ -4,7 +4,7 @@ OCAMLC = ocamlc
 OCAMLLEX = ocamllex
 OCAMLYACC = ocamlyacc
 
-all: test_parser test_scope # test_lexer
+all: cminus
 
 # Generate parser
 parser.ml parser.mli: parser.mly ast.cmo
@@ -42,6 +42,10 @@ test_lexer: ast.cmo parser.cmo lexer.cmo test_lexer.ml
 # test_lexer: tokens.cmo lexer.cmo test_lexer.ml
 # 	$(OCAMLC) -o test_lexer tokens.cmo lexer.cmo test_lexer.ml
 
+# Compile type checker
+typecheck.cmo: typecheck.ml ast.cmo
+	$(OCAMLC) -c typecheck.ml
+
 # Compile test_parser
 test_parser: ast.cmo parser.cmo lexer.cmo test_parser.ml
 	$(OCAMLC) -o test_parser ast.cmo parser.cmo lexer.cmo test_parser.ml
@@ -50,7 +54,16 @@ test_parser: ast.cmo parser.cmo lexer.cmo test_parser.ml
 test_scope: ast.cmo parser.cmo lexer.cmo scope.cmo test_scope.ml
 	$(OCAMLC) -o test_scope ast.cmo parser.cmo lexer.cmo scope.cmo test_scope.ml
 
+# Compile test_typecheck
+test_typecheck: ast.cmo parser.cmo lexer.cmo typecheck.cmo test_typecheck.ml
+	$(OCAMLC) -o test_typecheck ast.cmo parser.cmo lexer.cmo typecheck.cmo test_typecheck.ml
+
+# Main compiler
+cminus: ast.cmo parser.cmo lexer.cmo scope.cmo typecheck.cmo main.ml
+	$(OCAMLC) -o cminus ast.cmo parser.cmo lexer.cmo scope.cmo typecheck.cmo main.ml
+
+# Clean up generated files
 clean:
-	rm -f *.cmo *.cmi lexer.ml parser.ml parser.mli test_parser test_scope
+	rm -f *.cmo *.cmi lexer.ml parser.ml parser.mli test_parser test_scope test_typecheck cminus test_lexer
 
 .PHONY: all clean
