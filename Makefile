@@ -4,9 +4,9 @@ OCAMLC = ocamlc
 OCAMLLEX = ocamllex
 OCAMLYACC = ocamlyacc
 
-all: test_parser
+all: test_parser test_scope # test_lexer
 
-# Generate parser (this creates parser.ml and parser.mli with token type)
+# Generate parser
 parser.ml parser.mli: parser.mly ast.cmo
 	$(OCAMLYACC) parser.mly
 
@@ -18,7 +18,7 @@ lexer.ml: lexer.mll parser.cmi
 ast.cmo: ast.ml
 	$(OCAMLC) -c ast.ml
 
-# Compile parser interface (this defines the token type!)
+# Compile parser interface
 parser.cmi: parser.mli ast.cmo
 	$(OCAMLC) -c parser.mli
 
@@ -30,11 +30,27 @@ parser.cmo: parser.ml parser.cmi
 lexer.cmo: lexer.ml parser.cmi
 	$(OCAMLC) -c lexer.ml
 
-# Compile test
+# Compile scope checker
+scope.cmo: scope.ml ast.cmo
+	$(OCAMLC) -c scope.ml
+
+# Compile test_lexer
+test_lexer: ast.cmo parser.cmo lexer.cmo test_lexer.ml
+	$(OCAMLC) -o test_lexer ast.cmo parser.cmo lexer.cmo test_lexer.ml
+
+# # Compile test_lexer
+# test_lexer: tokens.cmo lexer.cmo test_lexer.ml
+# 	$(OCAMLC) -o test_lexer tokens.cmo lexer.cmo test_lexer.ml
+
+# Compile test_parser
 test_parser: ast.cmo parser.cmo lexer.cmo test_parser.ml
 	$(OCAMLC) -o test_parser ast.cmo parser.cmo lexer.cmo test_parser.ml
 
+# Compile test_scope
+test_scope: ast.cmo parser.cmo lexer.cmo scope.cmo test_scope.ml
+	$(OCAMLC) -o test_scope ast.cmo parser.cmo lexer.cmo scope.cmo test_scope.ml
+
 clean:
-	rm -f *.cmo *.cmi lexer.ml parser.ml parser.mli test_parser test_lexer
+	rm -f *.cmo *.cmi lexer.ml parser.ml parser.mli test_parser test_scope
 
 .PHONY: all clean
