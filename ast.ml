@@ -1,95 +1,77 @@
-(* ast.ml - Abstract Syntax Tree definitions for C⁻ *)
+(* ast.ml - Arbre de syntaxe abstraite pour C- *)
 
-(* Types in C⁻ *)
-type base_type = 
-  | Void
-  | Char
-  | Int
-  | Float
-  | Double
+(* Types de base *)
+type type_base = 
+  | Void | Char | Int | Float | Double
 
-type type_modifier =
-  | Signed
-  | Unsigned
-  | Short
-  | Long
+(* Modificateurs de type *)
+type modificateur = Signed | Unsigned | Short | Long
 
+(* Type complet *)
 type ctype = {
-  modifiers: type_modifier list;
-  base: base_type;
-  pointer_level: int;
+  modifs: modificateur list;
+  base: type_base;
+  pointeur: int;   (* niveau de pointeur: 0 = pas pointeur, 1 = *, 2 = ** etc *)
 }
 
-(* Constants *)
-type constant =
-  | ConstInt of int
-  | ConstFloat of float
-  | ConstString of string
+(* Constantes *)
+type constante =
+  | CsteEntiere of int
+  | CsteFlottante of float
+  | CsteChaine of string
 
-(* Binary operators *)
-type binop = 
-  | Add | Sub | Mul | Div | Mod
-  | Lt | Gt | Le | Ge | Eq | Ne
-  | And | Or
+(* Operateurs binaires *)
+type op_binaire = 
+  | Plus | Moins | Mult | Div | Mod
+  | Inf | Sup | InfEq | SupEq | Egal | Diff
+  | Et | Ou
 
-(* Assignment operators *)
-type assignop =
-  | Assign
-  | AssignAdd
-  | AssignSub
-  | AssignMul
-  | AssignDiv
-  | AssignMod
+(* Operateurs d'affectation *)
+type op_affectation = Affect | AffectPlus | AffectMoins | AffectMult | AffectDiv | AffectMod
 
 (* Expressions *)
-type expression =
-  | Const of constant
-  | Var of string
-  | Call of string * expression list
-  | ArrayAccess of expression * expression
-  | Sizeof of ctype
-  | Deref of expression
-  | Address of expression
-  | Cast of ctype * expression
-  | Not of expression
-  | BinOp of binop * expression * expression
-  | Assign of assignop * expression * expression
+type expr =
+  | Cste of constante
+  | Ident of string
+  | Appel of string * expr list
+  | AccesTab of expr * expr
+  | Taille of ctype
+  | Deref of expr
+  | Adresse of expr
+  | Cast of ctype * expr
+  | Non of expr
+  | Binaire of op_binaire * expr * expr
+  | Affectation of op_affectation * expr * expr
 
-(* Declarations *)
-type declaration = {
-  dtype: ctype;
-  names: string list;
+(* Declaration de variable *)
+type declaration = { typ: ctype; noms: string list; }
+
+(* Instructions *)
+type instr =
+  | Expression of expr
+  | Vide
+  | Bloc of declaration list * instr list
+  | Retour of expr
+  | Si of expr * instr * instr option
+  | TantQue of expr * instr
+  | Faire of instr * expr
+  | Pour of expr option * expr option * expr option * instr
+
+(* Parametre de fonction *)
+type parametre = { type_param: ctype; nom_param: string; }
+
+(* Definition de fonction *)
+type fonction = {
+  type_retour: ctype;
+  nom_fonc: string;
+  params: parametre list;
+  corps: declaration list * instr list;
 }
 
-(* Statements *)
-type statement =
-  | Expr of expression
-  | Empty
-  | Block of declaration list * statement list
-  | Return of expression
-  | If of expression * statement * statement option
-  | While of expression * statement
-  | DoWhile of statement * expression
-  | For of expression option * expression option * expression option * statement
+(* Declaration globale *)
+type global =
+  | DeclGlobale of declaration
+  | DefFonction of fonction
 
-(* Function parameters *)
-type parameter = {
-  ptype: ctype;
-  pname: string;
-}
-
-(* Function definitions *)
-type function_def = {
-  return_type: ctype;
-  fname: string;
-  params: parameter list;
-  body: declaration list * statement list;
-}
-
-(* Top-level declarations *)
-type toplevel =
-  | GlobalDecl of declaration
-  | FunctionDef of function_def
-
-(* A complete C⁻ file *)
-type file = toplevel list
+(* Programme complet *)
+type programme = global list

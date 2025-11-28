@@ -70,7 +70,7 @@ let () =
     Printf.printf "=== Parsed successfully! ===\n\n";
     List.iter print_toplevel ast
   with
-  | Lexer.Lexical_error msg ->
+    | Failure msg ->
       Printf.eprintf "Lexical error: %s\n" msg
   | Parsing.Parse_error ->
       Printf.eprintf "Parse error at line %d\n" lexbuf.Lexing.lex_curr_p.Lexing.pos_lnum

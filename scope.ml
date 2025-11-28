@@ -1,195 +1,96 @@
-(* scope.ml - Scope checking for C⁻ *)
+(* scope.ml - Verification des portees pour C- *)
 
 open Ast
 
-(* Exception for scope errors *)
-exception Scope_error of string
+exception Erreur_portee of string
 
-let error msg = raise (Scope_error msg)
+(* Table des symboles: liste de portees, chaque portee est une table de hachage *)
+type env = (string, unit) Hashtbl.t list
 
-(* Symbol table: maps identifier names to their info *)
-(* We'll keep it simple: just track if something is declared *)
-type symbol_info = 
-  | VarSymbol of ctype
-  | FuncSymbol of ctype * parameter list
+(* Creer un environnement vide *)
+let env_vide () : env = []
 
-(* Environment: a stack of scopes *)
-(* Each scope is a hash table mapping names to symbol_info *)
-type env = (string, symbol_info) Hashtbl.t list
+(* Ajouter une nouvelle portee *)
+let ouvrir_portee env = Hashtbl.create 16 :: env
 
-(* Create a new empty environment *)
-let empty_env () : env = []
+(* Chercher un symbole dans l'environnement *)
+let rec chercher nom = function
+  | [] -> false
+  | portee :: reste ->
+      if Hashtbl.mem portee nom then true
+      else chercher nom reste
 
-(* Add a new scope level *)
-let push_scope (env : env) : env =
-  Hashtbl.create 20 :: env
-
-(* Remove the innermost scope *)
-let pop_scope (env : env) : env =
+(* Ajouter un symbole dans la portee courante *)
+let ajouter nom env =
   match env with
-  | [] -> error "Internal error: popping empty environment"
-  | _ :: rest -> rest
-
-(* Look up a symbol in the environment (search all scopes) *)
-let rec lookup (name : string) (env : env) : symbol_info option =
-  match env with
-  | [] -> None
-  | scope :: rest ->
-      try Some (Hashtbl.find scope name)
-      with Not_found -> lookup name rest
-
-(* Add a symbol to the current (innermost) scope *)
-let add_symbol (name : string) (info : symbol_info) (env : env) : unit =
-  match env with
-  | [] -> error "Internal error: adding to empty environment"
-  | scope :: _ ->
-      if Hashtbl.mem scope name then
-        error (Printf.sprintf "Variable '%s' already declared in this scope" name)
+  | [] -> failwith "Erreur interne: environnement vide"
+  | portee :: _ ->
+      if Hashtbl.mem portee nom then
+        raise (Erreur_portee ("Variable deja declaree: " ^ nom))
       else
-        Hashtbl.add scope name info
+        Hashtbl.add portee nom ()
 
-(* Check if a symbol exists (and error if not) *)
-let check_declared (name : string) (env : env) : unit =
-  match lookup name env with
-  | Some _ -> ()
-  | None -> error (Printf.sprintf "Variable '%s' not declared" name)
+(* Verifier qu'un symbole est declare *)
+let verifier_declare nom env =
+  if not (chercher nom env) then
+    raise (Erreur_portee ("Variable non declaree: " ^ nom))
 
-(* ========== CHECKING FUNCTIONS ========== *)
+(* Verification d'une expression *)
+let rec verif_expr env = function
+  | Cste _ -> ()
+  | Ident nom -> verifier_declare nom env
+  | Appel (nom, args) ->
+      verifier_declare nom env;
+      List.iter (verif_expr env) args
+  | AccesTab (e1, e2) -> verif_expr env e1; verif_expr env e2
+  | Taille _ -> ()
+  | Deref e -> verif_expr env e
+  | Adresse e -> verif_expr env e
+  | Cast (_, e) -> verif_expr env e
+  | Non e -> verif_expr env e
+  | Binaire (_, e1, e2) -> verif_expr env e1; verif_expr env e2
+  | Affectation (_, e1, e2) -> verif_expr env e1; verif_expr env e2
 
-(* Check an expression *)
-let rec check_expression (expr : expression) (env : env) : unit =
-  match expr with
-  | Const _ -> ()  (* Constants are always valid *)
-  
-  | Var name ->
-      check_declared name env
-  
-  | Call (fname, args) ->
-      (* Check that function is declared *)
-      check_declared fname env;
-      (* Check all argument expressions *)
-      List.iter (fun e -> check_expression e env) args
-  
-  | ArrayAccess (arr, idx) ->
-      check_expression arr env;
-      check_expression idx env
-  
-  | Sizeof _ -> ()  (* sizeof(type) doesn't reference variables *)
-  
-  | Deref e ->
-      check_expression e env
-  
-  | Address e ->
-      check_expression e env
-  
-  | Cast (_, e) ->
-      check_expression e env
-  
-  | Not e ->
-      check_expression e env
-  
-  | BinOp (_, e1, e2) ->
-      check_expression e1 env;
-      check_expression e2 env
-  
-  | Assign (_, e1, e2) ->
-      check_expression e1 env;
-      check_expression e2 env
+(* Verification d'une instruction *)
+let rec verif_instr env = function
+  | Expression e -> verif_expr env e
+  | Vide -> ()
+  | Bloc (decls, instrs) ->
+      let env' = ouvrir_portee env in
+      List.iter (fun d -> List.iter (fun n -> ajouter n env') d.noms) decls;
+      List.iter (verif_instr env') instrs
+  | Retour e -> verif_expr env e
+  | Si (cond, alors, sinon) ->
+      verif_expr env cond;
+      verif_instr env alors;
+      (match sinon with Some s -> verif_instr env s | None -> ())
+  | TantQue (cond, corps) -> verif_expr env cond; verif_instr env corps
+  | Faire (corps, cond) -> verif_instr env corps; verif_expr env cond
+  | Pour (init, cond, incr, corps) ->
+      (match init with Some e -> verif_expr env e | None -> ());
+      (match cond with Some e -> verif_expr env e | None -> ());
+      (match incr with Some e -> verif_expr env e | None -> ());
+      verif_instr env corps
 
-(* Check a statement *)
-let rec check_statement (stmt : statement) (env : env) : unit =
-  match stmt with
-  | Expr e ->
-      check_expression e env
-  
-  | Empty -> ()
-  
-  | Block (decls, stmts) ->
-      (* Create a new scope for this block *)
-      let env' = push_scope env in
-      
-      (* Add all declarations to the new scope *)
-      List.iter (fun decl ->
-        List.iter (fun name ->
-          add_symbol name (VarSymbol decl.dtype) env'
-        ) decl.names
-      ) decls;
-      
-      (* Check all statements in the new scope *)
-      List.iter (fun s -> check_statement s env') stmts
-      (* Scope is automatically popped when we exit *)
-  
-  | Return e ->
-      check_expression e env
-  
-  | If (cond, then_stmt, else_stmt_opt) ->
-      check_expression cond env;
-      check_statement then_stmt env;
-      (match else_stmt_opt with
-       | Some else_stmt -> check_statement else_stmt env
-       | None -> ())
-  
-  | While (cond, body) ->
-      check_expression cond env;
-      check_statement body env
-  
-  | DoWhile (body, cond) ->
-      check_statement body env;
-      check_expression cond env
-  
-  | For (init_opt, cond_opt, incr_opt, body) ->
-      (* Check all optional expressions *)
-      (match init_opt with Some e -> check_expression e env | None -> ());
-      (match cond_opt with Some e -> check_expression e env | None -> ());
-      (match incr_opt with Some e -> check_expression e env | None -> ());
-      check_statement body env
+(* Verification d'une fonction *)
+let verif_fonction env f =
+  let env' = ouvrir_portee env in
+  List.iter (fun p -> ajouter p.nom_param env') f.params;
+  let (decls, instrs) = f.corps in
+  List.iter (fun d -> List.iter (fun n -> ajouter n env') d.noms) decls;
+  List.iter (verif_instr env') instrs
 
-(* Check a function definition *)
-let check_function (func : function_def) (env : env) : unit =
-  (* Create a new scope for the function body *)
-  let env' = push_scope env in
-  
-  (* Add parameters to the function scope *)
-  List.iter (fun param ->
-    add_symbol param.pname (VarSymbol param.ptype) env'
-  ) func.params;
-  
-  (* Check the function body *)
-  let (decls, stmts) = func.body in
-  
-  (* Add local declarations *)
-  List.iter (fun decl ->
-    List.iter (fun name ->
-      add_symbol name (VarSymbol decl.dtype) env'
-    ) decl.names
-  ) decls;
-  
-  (* Check all statements *)
-  List.iter (fun s -> check_statement s env') stmts
-
-(* Check an entire file *)
-let check_scope (prog : file) : unit =
-  (* Start with global scope *)
-  let env = push_scope (empty_env ()) in
-  
-  (* First pass: collect all global declarations and function names *)
-  List.iter (fun toplevel ->
-    match toplevel with
-    | GlobalDecl decl ->
-        List.iter (fun name ->
-          add_symbol name (VarSymbol decl.dtype) env
-        ) decl.names
-    
-    | FunctionDef func ->
-        (* Add function to global scope *)
-        add_symbol func.fname (FuncSymbol (func.return_type, func.params)) env
+(* Verification du programme complet *)
+let verifier prog =
+  let env = ouvrir_portee (env_vide ()) in
+  (* Premier passage: collecter les declarations globales *)
+  List.iter (function
+    | DeclGlobale d -> List.iter (fun n -> ajouter n env) d.noms
+    | DefFonction f -> ajouter f.nom_fonc env
   ) prog;
-  
-  (* Second pass: check function bodies *)
-  List.iter (fun toplevel ->
-    match toplevel with
-    | GlobalDecl _ -> ()  (* Already handled *)
-    | FunctionDef func -> check_function func env
+  (* Deuxieme passage: verifier les corps des fonctions *)
+  List.iter (function
+    | DeclGlobale _ -> ()
+    | DefFonction f -> verif_fonction env f
   ) prog;
-  
-  Printf.printf "✅ Scope check passed!\n"
+  print_endline "Verification des portees: OK"

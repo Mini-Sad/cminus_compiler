@@ -45,7 +45,7 @@ let test input description =
   with
   | Scope.Scope_error msg ->
       Printf.printf "Result: Scope error (expected): %s\n" msg
-  | Lexer.Lexical_error msg ->
+    | Failure msg ->
       Printf.printf "Result: Lexical error: %s\n" msg
   | Parsing.Parse_error ->
       Printf.printf "Result: Parse error\n"

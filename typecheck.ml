@@ -1,358 +1,184 @@
-(* typecheck.ml - Type checking for C⁻ *)
+(* typecheck.ml - Verification des types pour C- *)
 
 open Ast
 
-(* Exception for type errors *)
-exception Type_error of string
+exception Erreur_type of string
 
-let error msg = raise (Type_error msg)
+(* Types simplifies *)
+type type_simple = TEntier | TFlottant | TVoid | TPointeur of type_simple
 
-(* Simplified type system - only 3 base types *)
-type simple_type =
-  | SInt      (* All integer types *)
-  | SFloat    (* All floating-point types *)
-  | SVoid
-  | SPointer of simple_type  (* Pointer to a type *)
+(* Conversion d'un ctype vers un type simple *)
+let rec simplifier_type t =
+  if t.pointeur > 0 then
+    TPointeur (simplifier_type { t with pointeur = t.pointeur - 1 })
+  else match t.base with
+    | Void -> TVoid
+    | Char | Int -> TEntier
+    | Float | Double -> TFlottant
 
-(* Convert a ctype to simplified type *)
-let rec simplify_type (t : ctype) : simple_type =
-  (* Check if it's a pointer *)
-  if t.pointer_level > 0 then
-    (* Get the base type without pointer *)
-    let base_t = { t with pointer_level = t.pointer_level - 1 } in
-    SPointer (simplify_type base_t)
-  else
-    (* Not a pointer - simplify base type *)
-    match t.base with
-    | Void -> SVoid
-    | Char | Int -> SInt  (* char is treated as int *)
-    | Float | Double -> SFloat  (* double is treated as float *)
-
-(* Pretty print a simple type *)
+(* Affichage d'un type *)
 let rec string_of_type = function
-  | SInt -> "int"
-  | SFloat -> "float"
-  | SVoid -> "void"
-  | SPointer t -> string_of_type t ^ "*"
+  | TEntier -> "int"
+  | TFlottant -> "float"
+  | TVoid -> "void"
+  | TPointeur t -> string_of_type t ^ "*"
 
-(* Check if two types are equal *)
-let rec types_equal t1 t2 =
-  match t1, t2 with
-  | SInt, SInt -> true
-  | SFloat, SFloat -> true
-  | SVoid, SVoid -> true
-  | SPointer t1', SPointer t2' -> types_equal t1' t2'
-  | _, _ -> false
+(* Comparaison de types *)
+let rec types_egaux t1 t2 = match t1, t2 with
+  | TEntier, TEntier | TFlottant, TFlottant | TVoid, TVoid -> true
+  | TPointeur t1', TPointeur t2' -> types_egaux t1' t2'
+  | _ -> false
 
-(* ========== SYMBOL TABLE (with type info) ========== *)
+(* Environnement de typage *)
+type info_symbole = 
+  | Var of type_simple
+  | Fonc of type_simple * (type_simple * string) list
 
-type symbol_info = 
-  | VarSymbol of simple_type
-  | FuncSymbol of simple_type * (simple_type * string) list  (* return type, params *)
+type env = (string, info_symbole) Hashtbl.t list
 
-type env = (string, symbol_info) Hashtbl.t list
+let env_vide () = []
+let ouvrir_portee env = Hashtbl.create 16 :: env
 
-let empty_env () : env = []
-
-let push_scope (env : env) : env =
-  Hashtbl.create 20 :: env
-
-let pop_scope (env : env) : env =
-  match env with
-  | [] -> error "Internal error: popping empty environment"
-  | _ :: rest -> rest
-
-let rec lookup (name : string) (env : env) : symbol_info option =
-  match env with
+let rec chercher nom = function
   | [] -> None
-  | scope :: rest ->
-      try Some (Hashtbl.find scope name)
-      with Not_found -> lookup name rest
+  | portee :: reste ->
+      (try Some (Hashtbl.find portee nom)
+       with Not_found -> chercher nom reste)
 
-let add_symbol (name : string) (info : symbol_info) (env : env) : unit =
-  match env with
-  | [] -> error "Internal error: adding to empty environment"
-  | scope :: _ ->
-      if Hashtbl.mem scope name then
-        error (Printf.sprintf "Variable '%s' already declared in this scope" name)
-      else
-        Hashtbl.add scope name info
+let ajouter nom info env = match env with
+  | [] -> failwith "Erreur interne"
+  | portee :: _ -> Hashtbl.add portee nom info
 
-(* ========== TYPE CHECKING FUNCTIONS ========== *)
-
-(* Check an expression and return its type *)
-let rec check_expression (expr : expression) (env : env) : simple_type =
-  match expr with
-  
-  | Const c ->
-      (match c with
-       | ConstInt _ -> SInt
-       | ConstFloat _ -> SFloat
-       | ConstString _ -> SPointer SInt  (* string is char* which is int* *)
-      )
-  
-  | Var name ->
-      (match lookup name env with
-       | Some (VarSymbol t) -> t
-       | Some (FuncSymbol _) -> 
-           error (Printf.sprintf "'%s' is a function, not a variable" name)
-       | None -> 
-           error (Printf.sprintf "Variable '%s' not declared" name)
-      )
-  
-  | Call (fname, args) ->
-      (match lookup fname env with
-       | Some (FuncSymbol (ret_type, params)) ->
-           (* Check number of arguments *)
-           if List.length args <> List.length params then
-             error (Printf.sprintf "Function '%s' expects %d arguments, got %d"
-                     fname (List.length params) (List.length args));
-           
-           (* Check each argument type *)
-           List.iter2 (fun arg (param_type, _) ->
-             let arg_type = check_expression arg env in
-             if not (types_equal arg_type param_type) then
-               error (Printf.sprintf "Argument type mismatch: expected %s, got %s"
-                       (string_of_type param_type) (string_of_type arg_type))
-           ) args params;
-           
-           ret_type
-       
-       | Some (VarSymbol _) ->
-           error (Printf.sprintf "'%s' is a variable, not a function" fname)
-       | None ->
-           error (Printf.sprintf "Function '%s' not declared" fname)
-      )
-  
-  | ArrayAccess (arr, idx) ->
-      let arr_type = check_expression arr env in
-      let idx_type = check_expression idx env in
-      
-      (* Index must be integer *)
-      if not (types_equal idx_type SInt) then
-        error (Printf.sprintf "Array index must be int, got %s" 
-                (string_of_type idx_type));
-      
-      (* Array must be pointer *)
-      (match arr_type with
-       | SPointer elem_type -> elem_type
-       | _ -> error (Printf.sprintf "Cannot index non-pointer type %s" 
-                      (string_of_type arr_type))
-      )
-  
-  | Sizeof _ -> SInt  (* sizeof always returns int *)
-  
-  | Deref e ->
-      let e_type = check_expression e env in
-      (match e_type with
-       | SPointer t -> t
-       | _ -> error (Printf.sprintf "Cannot dereference non-pointer type %s"
-                      (string_of_type e_type))
-      )
-  
-  | Address e ->
-      let e_type = check_expression e env in
-      SPointer e_type
-  
-  | Cast (target_type, e) ->
-      (* Just check that the expression is valid, then return target type *)
-      let _ = check_expression e env in
-      simplify_type target_type
-  
-  | Not e ->
-      let e_type = check_expression e env in
-      if not (types_equal e_type SInt) then
-        error (Printf.sprintf "Logical NOT requires int, got %s" 
-                (string_of_type e_type));
-      SInt
-  
-  | BinOp (op, e1, e2) ->
-      let t1 = check_expression e1 env in
-      let t2 = check_expression e2 env in
-      
+(* Typage d'une expression *)
+let rec typer_expr env = function
+  | Cste c -> (match c with
+      | CsteEntiere _ -> TEntier
+      | CsteFlottante _ -> TFlottant
+      | CsteChaine _ -> TPointeur TEntier)
+  | Ident nom -> (match chercher nom env with
+      | Some (Var t) -> t
+      | _ -> raise (Erreur_type ("Variable non declaree: " ^ nom)))
+  | Appel (nom, args) -> (match chercher nom env with
+      | Some (Fonc (ret, params)) ->
+          if List.length args <> List.length params then
+            raise (Erreur_type ("Nombre d'arguments incorrect pour " ^ nom));
+          List.iter2 (fun arg (pt, _) ->
+            let ta = typer_expr env arg in
+            if not (types_egaux ta pt) then
+              raise (Erreur_type "Type d'argument incorrect")
+          ) args params;
+          ret
+      | _ -> raise (Erreur_type ("Fonction non declaree: " ^ nom)))
+  | AccesTab (e1, e2) ->
+      let t2 = typer_expr env e2 in
+      if not (types_egaux t2 TEntier) then
+        raise (Erreur_type "Indice de tableau doit etre entier");
+      (match typer_expr env e1 with
+       | TPointeur t -> t
+       | _ -> raise (Erreur_type "Acces tableau sur non-pointeur"))
+  | Taille _ -> TEntier
+  | Deref e -> (match typer_expr env e with
+      | TPointeur t -> t
+      | _ -> raise (Erreur_type "Dereferencement de non-pointeur"))
+  | Adresse e -> TPointeur (typer_expr env e)
+  | Cast (t, e) -> let _ = typer_expr env e in simplifier_type t
+  | Non e ->
+      if not (types_egaux (typer_expr env e) TEntier) then
+        raise (Erreur_type "Negation logique requiert un entier");
+      TEntier
+  | Binaire (op, e1, e2) ->
+      let t1 = typer_expr env e1 and t2 = typer_expr env e2 in
       (match op with
-       | Add | Sub | Mul | Div ->
-           (* Arithmetic: both sides must have same type (int or float) *)
-           if not (types_equal t1 t2) then
-             error (Printf.sprintf "Type mismatch in arithmetic: %s and %s"
-                     (string_of_type t1) (string_of_type t2));
-           
-           if types_equal t1 SInt || types_equal t1 SFloat then
-             t1  (* Result has same type as operands *)
-           else
-             error (Printf.sprintf "Arithmetic operations require int or float, got %s"
-                     (string_of_type t1))
-       
+       | Plus | Moins | Mult | Div ->
+           if not (types_egaux t1 t2) then
+             raise (Erreur_type "Types incompatibles");
+           t1
        | Mod ->
-           (* Modulo: both sides must be int *)
-           if not (types_equal t1 SInt && types_equal t2 SInt) then
-             error "Modulo operation requires int operands";
-           SInt
-       
-       | Lt | Gt | Le | Ge | Eq | Ne ->
-           (* Comparison: both sides must have same type *)
-           if not (types_equal t1 t2) then
-             error (Printf.sprintf "Type mismatch in comparison: %s and %s"
-                     (string_of_type t1) (string_of_type t2));
-           SInt  (* Comparisons return int (boolean) *)
-       
-       | And | Or ->
-           (* Logical: both sides must be int *)
-           if not (types_equal t1 SInt && types_equal t2 SInt) then
-             error "Logical operations require int operands";
-           SInt
-      )
-  
-  | Assign (op, e1, e2) ->
-      let t1 = check_expression e1 env in
-      let t2 = check_expression e2 env in
-      
-      (* Both sides must have same type *)
-      if not (types_equal t1 t2) then
-        error (Printf.sprintf "Type mismatch in assignment: %s = %s"
-                (string_of_type t1) (string_of_type t2));
-      
-      (* For compound assignments (+=, -=, etc.), check operation is valid *)
-      (match op with
-       | Assign -> ()  (* Simple assignment is always OK *)
-       | AssignAdd | AssignSub | AssignMul | AssignDiv ->
-           if not (types_equal t1 SInt || types_equal t1 SFloat) then
-             error (Printf.sprintf "Compound assignment requires int or float, got %s"
-                     (string_of_type t1))
-       | AssignMod ->
-           if not (types_equal t1 SInt) then
-             error "Modulo assignment requires int operands"
-      );
-      
-      t1  (* Assignment returns the type of the assigned value *)
+           if not (types_egaux t1 TEntier && types_egaux t2 TEntier) then
+             raise (Erreur_type "Modulo requiert des entiers");
+           TEntier
+       | Et | Ou ->
+           if not (types_egaux t1 TEntier && types_egaux t2 TEntier) then
+             raise (Erreur_type "Operateurs logiques requierent des entiers");
+           TEntier
+       | Inf | Sup | InfEq | SupEq | Egal | Diff -> TEntier)
+  | Affectation (_, e1, e2) ->
+      let t1 = typer_expr env e1 and t2 = typer_expr env e2 in
+      if not (types_egaux t1 t2) then
+        raise (Erreur_type "Types incompatibles dans l'affectation");
+      t1
 
-(* Check a statement (statements don't return types) *)
-let rec check_statement (stmt : statement) (env : env) (return_type : simple_type) : unit =
-  match stmt with
-  | Expr e ->
-      let _ = check_expression e env in
-      ()
-  
-  | Empty -> ()
-  
-  | Block (decls, stmts) ->
-      (* Create new scope *)
-      let env' = push_scope env in
-      
-      (* Add declarations *)
-      List.iter (fun decl ->
-        let simple_t = simplify_type decl.dtype in
-        List.iter (fun name ->
-          add_symbol name (VarSymbol simple_t) env'
-        ) decl.names
+(* Verification d'une instruction *)
+let rec verif_instr env ret_type = function
+  | Expression e -> let _ = typer_expr env e in ()
+  | Vide -> ()
+  | Bloc (decls, instrs) ->
+      let env' = ouvrir_portee env in
+      List.iter (fun d ->
+        let t = simplifier_type d.typ in
+        List.iter (fun n -> ajouter n (Var t) env') d.noms
       ) decls;
-      
-      (* Check statements *)
-      List.iter (fun s -> check_statement s env' return_type) stmts
-  
-  | Return e ->
-      let e_type = check_expression e env in
-      if not (types_equal e_type return_type) then
-        error (Printf.sprintf "Return type mismatch: expected %s, got %s"
-                (string_of_type return_type) (string_of_type e_type))
-  
-  | If (cond, then_stmt, else_stmt_opt) ->
-      let cond_type = check_expression cond env in
-      if not (types_equal cond_type SInt) then
-        error (Printf.sprintf "If condition must be int, got %s" 
-                (string_of_type cond_type));
-      
-      check_statement then_stmt env return_type;
-      (match else_stmt_opt with
-       | Some else_stmt -> check_statement else_stmt env return_type
-       | None -> ())
-  
-  | While (cond, body) ->
-      let cond_type = check_expression cond env in
-      if not (types_equal cond_type SInt) then
-        error (Printf.sprintf "While condition must be int, got %s" 
-                (string_of_type cond_type));
-      
-      check_statement body env return_type
-  
-  | DoWhile (body, cond) ->
-      check_statement body env return_type;
-      let cond_type = check_expression cond env in
-      if not (types_equal cond_type SInt) then
-        error (Printf.sprintf "Do-while condition must be int, got %s" 
-                (string_of_type cond_type))
-  
-  | For (init_opt, cond_opt, incr_opt, body) ->
-      (match init_opt with 
-       | Some e -> let _ = check_expression e env in ()
+      List.iter (verif_instr env' ret_type) instrs
+  | Retour e ->
+      let t = typer_expr env e in
+      if not (types_egaux t ret_type) then
+        raise (Erreur_type "Type de retour incorrect")
+  | Si (cond, alors, sinon) ->
+      let tc = typer_expr env cond in
+      if not (types_egaux tc TEntier) then
+        raise (Erreur_type "Condition doit etre entiere");
+      verif_instr env ret_type alors;
+      (match sinon with Some s -> verif_instr env ret_type s | None -> ())
+  | TantQue (cond, corps) ->
+      let tc = typer_expr env cond in
+      if not (types_egaux tc TEntier) then
+        raise (Erreur_type "Condition doit etre entiere");
+      verif_instr env ret_type corps
+  | Faire (corps, cond) ->
+      verif_instr env ret_type corps;
+      let tc = typer_expr env cond in
+      if not (types_egaux tc TEntier) then
+        raise (Erreur_type "Condition doit etre entiere")
+  | Pour (init, cond, incr, corps) ->
+      (match init with Some e -> let _ = typer_expr env e in () | None -> ());
+      (match cond with
+       | Some e ->
+           if not (types_egaux (typer_expr env e) TEntier) then
+             raise (Erreur_type "Condition doit etre entiere")
        | None -> ());
-      
-      (match cond_opt with 
-       | Some e -> 
-           let t = check_expression e env in
-           if not (types_equal t SInt) then
-             error (Printf.sprintf "For condition must be int, got %s" 
-                     (string_of_type t))
-       | None -> ());
-      
-      (match incr_opt with 
-       | Some e -> let _ = check_expression e env in ()
-       | None -> ());
-      
-      check_statement body env return_type
+      (match incr with Some e -> let _ = typer_expr env e in () | None -> ());
+      verif_instr env ret_type corps
 
-(* Check a function definition *)
-let check_function (func : function_def) (env : env) : unit =
-  let return_type = simplify_type func.return_type in
-  
-  (* Create new scope for function *)
-  let env' = push_scope env in
-  
-  (* Add parameters *)
-  List.iter (fun param ->
-    let param_type = simplify_type param.ptype in
-    add_symbol param.pname (VarSymbol param_type) env'
-  ) func.params;
-  
-  (* Add local declarations *)
-  let (decls, stmts) = func.body in
-  List.iter (fun decl ->
-    let simple_t = simplify_type decl.dtype in
-    List.iter (fun name ->
-      add_symbol name (VarSymbol simple_t) env'
-    ) decl.names
+(* Verification d'une fonction *)
+let verif_fonction env f =
+  let ret_type = simplifier_type f.type_retour in
+  let env' = ouvrir_portee env in
+  List.iter (fun p ->
+    ajouter p.nom_param (Var (simplifier_type p.type_param)) env'
+  ) f.params;
+  let (decls, instrs) = f.corps in
+  List.iter (fun d ->
+    let t = simplifier_type d.typ in
+    List.iter (fun n -> ajouter n (Var t) env') d.noms
   ) decls;
-  
-  (* Check statements with return type *)
-  List.iter (fun s -> check_statement s env' return_type) stmts
+  List.iter (verif_instr env' ret_type) instrs
 
-(* Check an entire file *)
-let check_types (prog : file) : unit =
-  (* Create global scope *)
-  let env = push_scope (empty_env ()) in
-  
-  (* First pass: collect all declarations *)
-  List.iter (fun toplevel ->
-    match toplevel with
-    | GlobalDecl decl ->
-        let simple_t = simplify_type decl.dtype in
-        List.iter (fun name ->
-          add_symbol name (VarSymbol simple_t) env
-        ) decl.names
-    
-    | FunctionDef func ->
-        let ret_type = simplify_type func.return_type in
-        let params = List.map (fun p -> 
-          (simplify_type p.ptype, p.pname)
-        ) func.params in
-        add_symbol func.fname (FuncSymbol (ret_type, params)) env
+(* Verification du programme *)
+let verifier prog =
+  let env = ouvrir_portee (env_vide ()) in
+  (* Premier passage: collecter declarations *)
+  List.iter (function
+    | DeclGlobale d ->
+        let t = simplifier_type d.typ in
+        List.iter (fun n -> ajouter n (Var t) env) d.noms
+    | DefFonction f ->
+        let ret = simplifier_type f.type_retour in
+        let params = List.map (fun p -> (simplifier_type p.type_param, p.nom_param)) f.params in
+        ajouter f.nom_fonc (Fonc (ret, params)) env
   ) prog;
-  
-  (* Second pass: check function bodies *)
-  List.iter (fun toplevel ->
-    match toplevel with
-    | GlobalDecl _ -> ()
-    | FunctionDef func -> check_function func env
+  (* Deuxieme passage: verifier les fonctions *)
+  List.iter (function
+    | DeclGlobale _ -> ()
+    | DefFonction f -> verif_fonction env f
   ) prog;
-  
-  Printf.printf "✅ Type check passed!\n"
+  print_endline "Verification des types: OK"
