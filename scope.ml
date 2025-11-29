@@ -83,14 +83,12 @@ let verif_fonction env f =
 (* Verification du programme complet *)
 let verifier prog =
   let env = ouvrir_portee (env_vide ()) in
-  (* Premier passage: collecter les declarations globales *)
+  (* Passage unique: traiter dans l'ordre *)
   List.iter (function
-    | DeclGlobale d -> List.iter (fun n -> ajouter n env) d.noms
-    | DefFonction f -> ajouter f.nom_fonc env
-  ) prog;
-  (* Deuxieme passage: verifier les corps des fonctions *)
-  List.iter (function
-    | DeclGlobale _ -> ()
-    | DefFonction f -> verif_fonction env f
+    | DeclGlobale d -> 
+        List.iter (fun n -> ajouter n env) d.noms
+    | DefFonction f -> 
+        ajouter f.nom_fonc env;
+        verif_fonction env f  (* Vérifier immédiatement *)
   ) prog;
   print_endline "Verification des portees: OK"
