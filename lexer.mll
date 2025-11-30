@@ -10,8 +10,6 @@ let decimal = ['1'-'9'] chiffre*
 let octal = '0' ['0'-'7']*
 let hexa = '0' ['x' 'X'] ['0'-'9' 'a'-'f' 'A'-'F']+
 let exposant = ['e' 'E'] ['+' '-']? chiffre+
-(*let flottant = chiffre+ '.' chiffre* exposant? | chiffre* '.' chiffre+ exposant? | chiffre+ exposant
-*)
 let flottant = ['-' '+']? (chiffre+ '.' chiffre* exposant? | chiffre* '.' chiffre+ exposant? | chiffre+ exposant)
 rule token = parse
   (* Espaces et commentaires *)
